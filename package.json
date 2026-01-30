@@ -1,0 +1,19 @@
+{
+  "name": "agentic-honeypot",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.38.0",
+    "@huggingface/inference": "^4.13.11",
+    "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
+    "express": "^4.22.1",
+    "node-fetch": "^2.7.0",
+    "ollama": "^0.6.3",
+    "uuid": "^9.0.0"
+  }
+}
