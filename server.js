@@ -9,76 +9,53 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-/* ===============================
-   CONFIG
-================================ */
 const PORT = process.env.PORT || 3000;
-const API_KEY = process.env.SECRET_API_KEY; // ✅ FIXED
-const GUVI_ENDPOINT =
-  "https://hackathon.guvi.in/api/updateHoneyPotFinalResult";
+const API_KEY = process.env.SECRET_API_KEY;
+const GUVI_ENDPOINT = "https://hackathon.guvi.in/api/updateHoneyPotFinalResult";
 
-/* ===============================
-   STARTUP DEBUG (SAFE)
-================================ */
 console.log("🔐 Loaded SECRET_API_KEY:", API_KEY ? "YES" : "NO");
 
-/* ===============================
-   IN-MEMORY SESSION STORE
-================================ */
+// Session storage
 const sessions = new Map();
 
-/* ===============================
-   API KEY AUTH (DEBUGGED)
-================================ */
+// API key auth
 app.use((req, res, next) => {
   const key = req.headers["x-api-key"];
-
-  console.log("➡️ Incoming x-api-key:", key);
-  console.log("➡️ Expected key:", API_KEY);
-
-  if (!key || key !== API_KEY) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
+  if (!key || key !== API_KEY) return res.status(401).json({ error: "Unauthorized" });
   next();
 });
 
-/* ===============================
-   AGENTIC HONEYPOT BRAIN
-================================ */
+// Simple rule-based honeypot agent (for testing & hackathon spec compliance)
 function honeypotAgent(messageText) {
   const text = messageText.toLowerCase();
-
-  let scamScore = 0;
-  let keywords = [];
-
-  if (text.includes("bank")) {
-    scamScore += 0.3;
-    keywords.push("bank");
-  }
-  if (text.includes("blocked") || text.includes("suspended")) {
-    scamScore += 0.3;
-    keywords.push("account blocked");
-  }
-  if (text.includes("urgent") || text.includes("immediately")) {
-    scamScore += 0.4;
-    keywords.push("urgency");
-  }
-
-  const reply =
-    scamScore >= 0.5
-      ? "Oh my god, really? I have my rent payment due today! How do I fix this? Please tell me what I need to do to unblock it right away."
-      : "That sounds serious. Can you explain what happened?";
-
-  return {
-    scamDetected: scamScore >= 0.6,
-    reply,
-    keywords
+  let scamDetected = false;
+  let extractedIntelligence = {
+    bankAccounts: [],
+    upiIds: [],
+    phishingLinks: [],
+    phoneNumbers: [],
+    suspiciousKeywords: []
   };
+  let agentReply = "";
+  let agentNotes = "";
+
+  // Detect keywords
+  if (text.includes("bank") || text.includes("account") || text.includes("upi")) {
+    scamDetected = true;
+    if (text.includes("bank")) extractedIntelligence.suspiciousKeywords.push("bank");
+    if (text.includes("blocked") || text.includes("suspended")) extractedIntelligence.suspiciousKeywords.push("account blocked");
+    if (text.includes("verify") || text.includes("immediately") || text.includes("urgent")) extractedIntelligence.suspiciousKeywords.push("urgent", "verify now");
+
+    agentReply = "Oh my god, really? I have my rent payment due today! How do I fix this? Please tell me what I need to do to unblock it right away.";
+    agentNotes = "Scammer used urgency tactics and payment redirection";
+  } else {
+    agentReply = "Hmm, I need more information. Can you explain?";
+  }
+
+  return { scamDetected, agentReply, extractedIntelligence, agentNotes };
 }
 
-/* ===============================
-   FINAL CALLBACK TO GUVI
-================================ */
+// Final callback to GUVI
 async function sendFinalCallback(session) {
   try {
     await fetch(GUVI_ENDPOINT, {
@@ -88,41 +65,36 @@ async function sendFinalCallback(session) {
         sessionId: session.sessionId,
         scamDetected: session.scamDetected,
         totalMessagesExchanged: session.history.length,
-        extractedIntelligence: {
-          suspiciousKeywords: session.keywords
-        },
-        agentNotes: "Detected urgency-based bank scam"
+        extractedIntelligence: session.intelligence,
+        agentNotes: session.agentNotes
       })
     });
-
-    console.log("✅ GUVI final callback sent:", session.sessionId);
+    console.log("✅ GUVI callback sent for session:", session.sessionId);
   } catch (err) {
     console.error("❌ GUVI callback error:", err.message);
   }
 }
 
-/* ===============================
-   MAIN ANALYZE ENDPOINT
-================================ */
+// Main analyze endpoint
 app.post("/analyze", async (req, res) => {
   try {
-    const {
-      sessionId,
-      message,
-      conversationHistory = [],
-      metadata
-    } = req.body;
-
-    if (!sessionId || !message?.text || !message?.sender) {
+    const { sessionId, message, conversationHistory = [] } = req.body;
+    if (!sessionId || !message?.text || !message?.sender)
       return res.status(400).json({ error: "Invalid request format" });
-    }
 
     if (!sessions.has(sessionId)) {
       sessions.set(sessionId, {
         sessionId,
         history: [...conversationHistory],
         scamDetected: false,
-        keywords: [],
+        intelligence: {
+          bankAccounts: [],
+          upiIds: [],
+          phishingLinks: [],
+          phoneNumbers: [],
+          suspiciousKeywords: []
+        },
+        agentNotes: "",
         callbackSent: false
       });
     }
@@ -130,29 +102,39 @@ app.post("/analyze", async (req, res) => {
     const session = sessions.get(sessionId);
     session.history.push(message);
 
+    // Agent decides reply
     const aiResult = honeypotAgent(message.text);
 
+    // Merge intelligence
     session.scamDetected ||= aiResult.scamDetected;
-    session.keywords.push(...aiResult.keywords);
+    session.agentNotes = aiResult.agentNotes || session.agentNotes;
+    for (const key of Object.keys(session.intelligence)) {
+      session.intelligence[key] = [...new Set([...(session.intelligence[key] || []), ...(aiResult.extractedIntelligence[key] || [])])];
+    }
 
+    // Add AI reply to history
+    session.history.push({
+      sender: "user",
+      text: aiResult.agentReply,
+      timestamp: new Date().toISOString()
+    });
+
+    // Send callback only once
     if (session.scamDetected && !session.callbackSent) {
       await sendFinalCallback(session);
       session.callbackSent = true;
     }
 
+    // Return AI reply
     return res.json({
       status: "success",
-      reply: aiResult.reply
+      reply: aiResult.agentReply
     });
+
   } catch (err) {
     console.error("❌ Server error:", err);
-    res.status(500).json({ error: "Internal server error" });
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
-/* ===============================
-   START SERVER
-================================ */
-app.listen(PORT, () => {
-  console.log(`🔥 Agentic Honeypot running on port ${PORT}`);
-});
+app.listen(PORT, () => console.log(`🔥 Agentic Honeypot running on port ${PORT}`));
